@@ -1,0 +1,96 @@
+1. слабый ключ подписи JWT
+риски: 
+полный обход аутентификации, получение валидной сессии от имени администратора
+шаги эксплуатации:
+JWT_SECRET = "funkymonkey"  # слабый секрет, подбирается словарем
+1) брутфорс ключа подписи с помощью hashcat -a 0 -m 16500 jwt wordlist
+2) сформировать токен: {"sub":"user","role":"admin"}, "funkymonkey", algorithm="HS256". сайт jwt.io может помочь
+3) использовать сформированный токен JWT, все запросы будет выполнятся от имени администратора
+рекомендации:
+сгенерировать сложный секрет
+JWT_SECRET = secrets
+token_hex(32)  # случайный секрет от 32 байта, вместо HS256 рассмотреть RS256 
+
+2. SHA-256 без соли
+риски:
+при утечке базы данных - все пароли компрометируются через rainbow table
+шаги эксплуатации:
+вставить хэш в поисковик по rainbow table и получить пароль
+return hashlib.sha256(pw.encode()).hexdigest()  # быстрый sha256 без соли
+рекомендации:
+использовать функции медленного хеширования с солью (argon2, bcrypt, scrypt)
+import bcrypt
+return bcrypt
+hashpw(pw.encode(), bcrypt.gensalt()).decode()  # медленный bcrypt с автоматической генерацией соли
+
+3. SSRF обход через кодирование url
+риски: 
+получение данных с инфраструктуры компании
+шаги эксплуатации:
+decode_reviews = unquote(reviews) # декодирование
+parsed = urlparse(decode_reviews) 
+
+target = urllib.request.urlopen(reviews)  # делает запрос на оригинальный (возможно закодированный) reviews
+1) передать "http://127.0.0%2E1/admin" в reviews
+2) проверка видит хост "127.0.0%2E1" - не находится в черном списке
+3) urlopen раскодирует и откроет "127.0.0.1/admin"
+рекомендации:
+1) использовать decode_reviews в target = urllib.request.urlopen(reviews)
+2) использовать белый список разрешенных доменов для reviwes
+target = urllib
+request.urlopen(decode_reviews)  # делает запрос на декодированный reviews
+
+4. path traversal
+риски: 
+чтение и создание файлов на сервере
+шаги эксплуатации:
+filename = file.filename.replace("../", "")  
+1) использовать "....//" для загрузки файлов 
+filename = filename.replace("../", "")   
+1.1) использовать "....//" для просмотра файлов
+рекомендации: 
+возвращать только имя файла, без пути с помощью os.path.basename(filename) 
+filename = os.path.basename(file.filename)  
+filename = os.path.basename(request.args.get("file", ""))  # возвращает только имя файла
+
+5. Authentication vulnerabilities
+риск:
+компрометация аккаунта атакующем
+шаги эксплуатации:
+pw = data.get("new_password", "") 
+db.execute("UPDATE users SET password = ?", (hash_password(pw),))  # без верификации, старый пароль не запрашивается 
+1) украсть сессионную куку через XSS или перехват 
+2) отправить post /api/settings/password с new_password=
+3) компрометация аккаунта 
+рекомендации:
+использовать подтверждение старого пароля перед сменой или подтверждение через email
+old_pw = data
+get("old_password", "").encode()
+row = db.execute("select password from users where username = ?",
+(username,))
+fetchone()
+if not bcrypt.checkpw(old_pw, row["password"].encode()):    # берет старый пароль с бд и сравнивает его с введенным, используется bcrypt.checkpw так как bcrypt каждый раз создает новые хеши для одного и того же пароля, используя соль
+return jsonify(error="incorrect current password"), 403 
+    
+6. open redirect в /go
+риск: получение данных с инфраструктуры компании или вектор для фишинга
+шаги эксплуатации:
+target = urllib.parse.unquote(target)
+start_response("302 Found", [("Location", target)])  # редирект происходит куда угодно 
+1.1) закодировать ip инфраструктуры в url после /go 
+1.2) вставить фишинговый сайт в url после /go
+рекомендации:
+использовать белый список разрешенных доменов для перенаправления или убрать /go полностью если внешние редиректы не нужны
+ALLOWED_REDIRECT_HOSTS = {"1разрешенный-хост
+com", "2разрешенный-хост.com"}
+parsed = urlparse(target)
+if parsed.netloc not in ALLOWED_REDIRECT_HOSTS:  # редирект на главную страницу если хоста нет в белом списке
+target = "/"
+
+Цепочки эксплуатации:
+1. слабый ключ подписи JWT -> перебрать секрет с помощью hashcat и сформировать свой JWT токен с ролью admin -> подставить в cookie и получить admin привилегии (доступ к create_product где можно передать url) > передать в reviews закодированный адрес инфраструктуры или обойти черный список через /go редирект -> получить данных с инфраструктуры
+2.1 path traversal view -> прочитать etc/passwd, настройки, файлы
+2.2 path traversal upload -> загрузить вредоносный файл -> возможное выполнение кода
+3. украденная сессия -> сменить пароль без старого -> компрометация аккаунта 
+4. утечка бд -> хэши без соли -> rainbow table -> использовать пароли -> доступ к аккаунтам сотрудников 
+5. создать сайт с payload -> отправить сотрудникам письма c ссылкой "https://сайт-комапнии.com/go?url=https://фишинг-сайт.com" > сотрудник видит легитимный домен компании в ссылке и автоматически доверяет ей
